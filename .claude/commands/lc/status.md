@@ -1,11 +1,10 @@
 ---
-description: 查看 LeetCode 登录/配置状态
+description: 查看 LeetCode 登录状态、解题统计，可附带最近提交记录
+argument-hint: [-s [N]]
 ---
 
-运行：
-
 ```bash
-python scripts/sync_and_test.py status
+python scripts/sync_and_test.py status $ARGUMENTS
 ```
 
-如实汇报登录站点和状态；如果未登录，提示用户运行 `/lc:login`。
+`-s [N]` 同时列出最近 N 条提交记录（默认 20）；用户问"提交记录/提交历史"时带上它。如实汇报；未登录则提示运行 `/lc:login`。

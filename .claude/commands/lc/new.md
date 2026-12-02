@@ -1,14 +1,10 @@
 ---
-description: 生成 LeetCode 题目的解法模板文件（Python/TypeScript/Go/Rust/Java）
-argument-hint: <题号|中文名|slug> [--all | --python --typescript --go --rust --java] [-f]
+description: 生成 LeetCode 题目的解法模板文件（默认全部 5 种语言）
+argument-hint: <题号|中文名|slug> [--python --typescript --go --rust --java] [-f]
 ---
 
-如果 `$ARGUMENTS` 里已经带了语言 flag（`--python`/`--typescript`/`--go`/`--rust`/`--java`/`--all`），原样使用；**如果没带任何语言 flag，默认补上 `--all`（生成全部 5 种语言）**，而不是让脚本退回到只生成 Python：
-
 ```bash
-python3 scripts/new_solution.py $ARGUMENTS --all
+python scripts/new_solution.py $ARGUMENTS
 ```
 
-（若 `$ARGUMENTS` 已包含语言 flag 则不要重复追加 `--all`，直接原样运行。）
-
-然后用中文简要汇报生成/跳过了哪些文件。如果脚本提示文件已存在而用户没有传 `-f`，不要自动补上 `-f` 重跑——先询问用户是否真的要覆盖已有解法代码。
+不写语言就生成全部 5 种，已存在的文件会被跳过。简要汇报生成/跳过了哪些文件。不要自行加 `-f`——它会覆盖已有解法，只有用户明确要求重写时才用。

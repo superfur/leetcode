@@ -3,12 +3,10 @@
 快速生成 LeetCode 题目解法文件的脚本
 
 用法:
-    python new_solution.py "two_sum"              # 通过 slug 名称
+    python new_solution.py 1                      # 通过题目编号，生成全部 5 种语言
     python new_solution.py "两数之和"              # 通过中文名称
-    python new_solution.py 1                      # 通过题目编号
-    python new_solution.py "1" --all              # 生成所有语言的解法
-    python new_solution.py "two_sum" --python     # 只生成 Python 解法
-    python new_solution.py "two_sum" --ts --go    # 生成多种语言
+    python new_solution.py 1 --python --go        # 只生成指定语言
+    python new_solution.py 1 --rust -f            # 覆盖已存在的文件
 """
 
 import argparse
@@ -18,6 +16,11 @@ import json
 import sys
 from pathlib import Path
 from typing import Dict, Optional, List
+
+# Windows 控制台默认 GBK，中文输出会乱码，强制 utf-8
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 # 支持的语言
 LANGUAGES = {
@@ -239,21 +242,14 @@ def generate_solution_file(lang: str, problem: Dict, overwrite: bool = False) ->
     folder = ROOT_DIR / lang_info["folder"]
     folder.mkdir(parents=True, exist_ok=True)
 
-    # 根据语言确定文件名格式
-    if lang == "python":
-        filename = f"{problem['id']:04d}_{problem['title_slug']}.{lang_info['ext']}"
-    elif lang == "typescript":
-        filename = f"{problem['id']:04d}.{lang_info['ext']}"
-    elif lang == "rust":
-        # Rust 使用纯数字命名，如 0001.rs
-        filename = f"{problem['id']:04d}.{lang_info['ext']}"
-    else:
-        filename = f"{problem['id']:04d}_{problem['title_slug']}.{lang_info['ext']}"
-
+    # 所有语言统一用 4 位题号命名，如 0001.py / 0001.rs
+    pid = f"{problem['id']:04d}"
+    filename = f"{pid}.{lang_info['ext']}"
     file_path = folder / filename
 
-    if file_path.exists() and not overwrite:
-        print(f"  [跳过] {filename} (已存在)")
+    existing = sorted(folder.glob(f"{pid}*.{lang_info['ext']}"))
+    if existing and not overwrite:
+        print(f"  [跳过] {existing[0].name} (已存在)")
         return False
 
     # 生成模板内容
@@ -273,17 +269,15 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 示例:
-    python new_solution.py "two_sum"                    # 通过 slug
+    python new_solution.py 1                            # 通过编号，全部 5 种语言
     python new_solution.py "两数之和"                    # 通过中文名
-    python new_solution.py 1                            # 通过编号
-    python new_solution.py "two_sum" --all              # 所有语言
-    python new_solution.py "two_sum" --python --ts      # 指定语言
-    python new_solution.py "two_sum" -f                 # 强制覆盖
+    python new_solution.py 1 --python --go              # 指定语言
+    python new_solution.py 1 -f                         # 强制覆盖
         """,
     )
 
     parser.add_argument("query", nargs="?", help="题目查询 (编号/slug/中文名)")
-    parser.add_argument("--all", action="store_true", help="生成所有语言的解法")
+    parser.add_argument("--all", action="store_true", help="生成所有语言的解法 (默认行为，可省略)")
     parser.add_argument("-f", "--force", action="store_true", help="覆盖已存在的文件")
     parser.add_argument("--python", action="store_true", help="生成 Python 解法")
     parser.add_argument("--typescript", action="store_true", help="生成 TypeScript 解法")
@@ -316,17 +310,10 @@ def main():
     print()
 
     # 确定要生成的语言
-    if args.all:
+    # 不写语言 (或写 --all) = 全部语言
+    languages = [lang for lang in LANGUAGES if getattr(args, lang, False)]
+    if args.all or not languages:
         languages = list(LANGUAGES.keys())
-    else:
-        languages = []
-        for lang in LANGUAGES:
-            if getattr(args, lang, False):
-                languages.append(lang)
-
-        if not languages:
-            # 默认只生成 Python
-            languages = ["python"]
 
     # 生成解法文件
     print(f"生成解法文件:")

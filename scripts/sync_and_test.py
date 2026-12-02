@@ -36,37 +36,96 @@ ROOT_DIR = Path(__file__).parent.parent
 
 # 语言 -> 扩展名
 _LANG_EXT = {"python": "py", "typescript": "ts", "go": "go", "rust": "rs", "java": "java"}
+LANGS = list(_LANG_EXT)
 
 
 def find_code_file(problem: Dict, lang: str):
-    """查找题目对应的代码文件。
+    """查找题目对应的代码文件 solutions/<lang>/<4 位题号>.<ext>，返回 Path 或 None。
 
-    solutions 目录下文件命名不统一（0001.py / 0001_two-sum.py / 0074_搜索二维矩阵.java），
-    这里用精确 + glob 兜底的方式匹配，兼容所有变体。
-    返回 Path 或 None。
+    glob 兜底是为了兼容手工创建的 0001_xxx.py 这类带后缀的文件名。
     """
     ext = _LANG_EXT.get(lang)
     if not ext:
         return None
     folder = ROOT_DIR / "solutions" / lang
     pid = f"{problem['id']:04d}"
-    # 1) 精确 {id}.ext  2) {id}_{slug}.ext  3) glob {id}*.ext 兜底
-    for name in (f"{pid}.{ext}", f"{pid}_{problem.get('title_slug', '')}.{ext}"):
-        p = folder / name
-        if p.exists():
-            return p
+    exact = folder / f"{pid}.{ext}"
+    if exact.exists():
+        return exact
     matches = sorted(folder.glob(f"{pid}*.{ext}"))
     return matches[0] if matches else None
 
 
-def add_lang_args(parser, default="python"):
-    """为子命令注册语言参数：--language python，以及 --python/--typescript 等简写。"""
-    parser.add_argument("--language", default=default,
-                        choices=["python", "typescript", "go", "rust", "java"],
-                        help="编程语言")
-    for short, val in (("--python", "python"), ("--typescript", "typescript"),
-                       ("--go", "go"), ("--rust", "rust"), ("--java", "java")):
-        parser.add_argument(short, dest="language", action="store_const", const=val)
+def add_lang_args(parser):
+    """注册语言参数：--python/--typescript/--go/--rust/--java（可叠加），或 --language X。
+
+    一个都不写 = 该题已有代码文件的全部语言。
+    """
+    parser.add_argument("--language", dest="languages", action="append", choices=LANGS,
+                        help="编程语言，可重复；简写 --python/--typescript/--go/--rust/--java。"
+                             "不写则为该题已有代码的全部语言")
+    for lang in LANGS:
+        parser.add_argument(f"--{lang}", dest="languages", action="append_const",
+                            const=lang, help=argparse.SUPPRESS)
+
+
+def resolve_langs(args, problem: Dict) -> List[str]:
+    """把命令行语言参数解析成要处理的语言列表；未指定时取已有代码文件的语言。"""
+    if args.languages:
+        return list(dict.fromkeys(args.languages))
+    langs = [l for l in LANGS if find_code_file(problem, l)]
+    if not langs:
+        print(f"题目 #{problem['id']} 还没有任何语言的代码文件，请先运行 new_solution.py")
+    return langs
+
+
+def load_problem(query: str) -> Optional[Dict]:
+    from new_solution import find_problem
+    problem = find_problem(query)
+    if not problem:
+        print(f"未找到题目: {query}")
+        return None
+    print(f"题目: #{problem['id']} - {problem['title']}")
+    return problem
+
+
+def login_api(site) -> Optional[LeetCodeAPI]:
+    """返回已登录的 API 对象；未配置/已失效时打印原因并返回 None。"""
+    if not is_configured(site):
+        print("尚未配置 LeetCode 登录信息，请先运行: python scripts/sync_and_test.py login")
+        return None
+    api = LeetCodeAPI(site)
+    if not api.is_logged_in():
+        print("登录状态已失效，请重新运行: python scripts/sync_and_test.py login")
+        return None
+    return api
+
+
+def print_verdict(lang: str, final: Optional[Dict]) -> bool:
+    """打印一种语言的判题结果，返回是否 Accepted。"""
+    if not final:
+        print(f"  [FAIL] {lang}: 等待结果超时")
+        return False
+    code = final.get("status_code")
+    # 「运行代码」时 status_code=10 只表示跑完了，答案对不对要看 correct_answer
+    wrong = code == 10 and final.get("correct_answer") is False
+    ok = code == 10 and not wrong
+    # 判题文案以服务端返回的 status_msg 为准 (Accepted / Wrong Answer / ...)
+    verdict = "Wrong Answer" if wrong else (
+        final.get("status_msg") or ("Accepted" if ok else f"状态码 {code}"))
+    line = (f"  [{'OK' if ok else 'FAIL'}] {lang}: {verdict}"
+            f"  {final.get('total_correct')}/{final.get('total_testcase')}")
+    if final.get("status_runtime"):
+        line += f", {final['status_runtime']}"
+    if final.get("status_memory"):
+        line += f", {final['status_memory']}"
+    print(line)
+    if not ok and final.get("error"):
+        print(f"         {final['error']}")
+    if wrong:
+        print(f"         输出: {final.get('code_answer')}")
+        print(f"         期望: {final.get('expected_code_answer')}")
+    return ok
 
 
 def _ensure_english_slug(api, problem):
@@ -122,14 +181,8 @@ def cmd_status(args):
     print("LeetCode 状态")
     print("=" * 50)
 
-    if not is_configured(site):
-        print("尚未配置 LeetCode 登录信息")
-        print("请先运行: python sync_and_test.py login")
-        return False
-
-    api = LeetCodeAPI(site)
-    if not api.is_logged_in():
-        print("登录状态已失效，请重新配置")
+    api = login_api(site)
+    if not api:
         return False
 
     user_info = api.get_user_info()
@@ -141,6 +194,10 @@ def cmd_status(args):
         print(f"  - 困难: {user_info.get('hardSolved', 0)}")
     else:
         print("无法获取用户信息")
+
+    if getattr(args, "submissions", None):
+        print()
+        print_submissions(api, args.submissions)
 
 
 def cmd_sync(args):
@@ -226,396 +283,219 @@ def cmd_sync(args):
 
 
 def cmd_test(args):
-    """本地测试命令"""
-    query = args.query
-    lang = args.language
+    """本地烟雾测试：只确认代码能跑，不校验答案。"""
+    import shutil
+    import subprocess
 
-    # 查找题目
-    from new_solution import find_problem
-    problem = find_problem(query)
-
+    problem = load_problem(args.query)
     if not problem:
-        print(f"未找到题目: {query}")
+        return False
+    langs = resolve_langs(args, problem)
+    if not langs:
         return False
 
-    print(f"题目: #{problem['id']} - {problem['title']}")
+    pid = f"{problem['id']:04d}"
+    all_ok = True
+    for lang in langs:
+        code_file = find_code_file(problem, lang)
+        if not code_file:
+            print(f"  [跳过] {lang}: 代码文件不存在")
+            continue
 
-    # 获取代码文件
-    code_file = find_code_file(problem, lang)
-    if not code_file:
-        print(f"不支持的语言或代码文件不存在: {lang} / #{problem['id']}")
-        print("请先生成代码文件: python new_solution.py \"题目名称\"")
-        return False
+        if lang == "python":
+            cmd = [sys.executable, str(code_file)]
+        elif lang == "typescript":
+            tests = sorted((ROOT_DIR / "tests" / "typescript").glob(f"{pid}-*.test.ts"))
+            runner = shutil.which("bunx")
+            if not tests or not runner:
+                print(f"  [跳过] {lang}: 没有 tests/typescript/{pid}-*.test.ts 或未安装 bun")
+                continue
+            cmd = [runner, "jest", tests[0].name]
+        else:
+            print(f"  [跳过] {lang}: 没有本地运行器，请用 remote-test")
+            continue
 
-    if not code_file.exists():
-        print(f"代码文件不存在: {code_file}")
-        print("请先生成代码文件: python new_solution.py \"题目名称\"")
-        return False
+        result = subprocess.run(cmd, cwd=ROOT_DIR, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace")
+        ok = result.returncode == 0
+        all_ok = all_ok and ok
+        print(f"  [{'OK' if ok else 'FAIL'}] {lang}: {code_file.name}")
+        if not ok:
+            output = (result.stderr or result.stdout or "").strip()
+            print("\n".join("         " + line for line in output.splitlines()[-30:]))
 
-    # 读取测试用例
+    print("\n本地测试只是烟雾测试，正确性请以 remote-test 为准")
+    return all_ok
+
+
+def _example_input(api, problem: Dict) -> str:
+    """取题目的示例输入：test_cases.json 里每个 input 是一行参数，按行拼回去。"""
     test_cases_file = ROOT_DIR / "problems" / problem["folder_name"] / "test_cases.json"
-    if not test_cases_file.exists():
-        print(f"测试用例文件不存在: {test_cases_file}")
-        return False
+    if test_cases_file.exists():
+        with open(test_cases_file, "r", encoding="utf-8") as f:
+            inputs = [tc.get("input", "") for tc in json.load(f).get("test_cases", [])]
+        if any(inputs):
+            return "\n".join(inputs)
+    detail = api.fetch_problem_detail(problem["title_slug"]) or {}
+    return detail.get("exampleTestcases") or detail.get("sampleTestCase") or ""
 
-    with open(test_cases_file, "r") as f:
-        test_cases = json.load(f).get("test_cases", [])
 
-    if not test_cases:
-        print("没有测试用例")
-        return False
+def _judge(api, problem: Dict, langs: List[str], send, wait: int, delay: int, retries: int) -> bool:
+    """对每种语言调用 send(lang, code) 发起判题并等待结果，最后打印汇总。
 
-    print(f"\n运行 {len(test_cases)} 个测试用例:")
-    print("-" * 50)
+    send 返回 None 时视为被限流 (HTTP 429)，按 10s/20s/30s 退避重试。
+    """
+    accepted, total = 0, 0
+    for lang in langs:
+        code_file = find_code_file(problem, lang)
+        if not code_file:
+            print(f"  [跳过] {lang}: 代码文件不存在")
+            continue
+        if total and delay > 0:
+            time.sleep(delay)  # 连续请求之间留间隔，避免限流
+        total += 1
+        code = code_file.read_text(encoding="utf-8")
 
-    # 运行测试
-    if lang == "python":
-        import subprocess
-        for i, tc in enumerate(test_cases, 1):
-            input_data = tc.get("input", "")
-            expected = tc.get("expected", "")
-            print(f"\n��试用例 {i}:")
-            print(f"输入: {input_data}")
-            print(f"预期: {expected}")
-            # 简单运行测试
-            result = subprocess.run(
-                ["python3", str(code_file)],
-                capture_output=True,
-                text=True
-            )
-            print(f"输出: {result.stdout.strip() if result.stdout else '(无输出)'}")
-            if result.stderr:
-                print(f"错误: {result.stderr.strip()}")
+        result = None
+        for attempt in range(retries + 1):
+            try:
+                result = send(lang, code)
+            except Exception as e:  # 异常时请求可能已送达，不重试以免重复提交
+                print(f"  ! {lang}: {e}")
+                break
+            if result is not None or attempt == retries:
+                break
+            backoff = 10 * (attempt + 1)
+            print(f"  ! {lang}: 请求失败/被限流，{backoff}s 后重试 ({attempt + 1}/{retries})")
+            time.sleep(backoff)
+        if result is None:
+            print(f"  [FAIL] {lang}: 请求失败")
+            continue
 
-    print("\n" + "-" * 50)
-    print("测试完成（本地测试仅供参考，请以远程测试为准）")
+        submission_id = result.get("submission_id") or result.get("submissionId")
+        if print_verdict(lang, wait_for_result(submission_id, api, max_wait=wait)):
+            accepted += 1
+
+    print(f"\n{accepted}/{total} Accepted")
+    return total > 0 and accepted == total
 
 
 def cmd_remote_test(args):
-    """远程测试命令"""
-    query = args.query
-    lang = args.language
-    site = args.site or None
-
-    if not is_configured(site):
-        print("尚未配置 LeetCode 登录信息")
+    """远程测试命令（不计入提交记录）"""
+    api = login_api(args.site or None)
+    if not api:
         return False
-
-    api = LeetCodeAPI(site)
-
-    if not api.is_logged_in():
-        print("登录状态已失效，请重新配置")
-        return False
-
-    # 查找题目
-    from new_solution import find_problem
-    problem = find_problem(query)
-
+    problem = load_problem(args.query)
     if not problem:
-        print(f"未找到题目: {query}")
+        return False
+    langs = resolve_langs(args, problem)
+    if not langs:
         return False
 
-    print(f"题目: #{problem['id']} - {problem['title']}")
-    print()
-
-    # 获取代码
-    code_file = find_code_file(problem, lang)
-    if not code_file or not code_file.exists():
-        print(f"代码文件不存在: solutions/{lang}/#{problem['id']}")
-        return False
-    lang_slug = lang  # 通用语言名，api 层会做站点映射 (python->python3 等)
-
-    with open(code_file, "r", encoding="utf-8") as f:
-        code = f.read()
-
-    print(f"语言: {lang}")
-    print(f"代码长度: {len(code)} 字符")
-    print()
-
-    # 获取示例测试用例
-    problem_dir = ROOT_DIR / "problems" / problem["folder_name"]
-    test_cases_file = problem_dir / "test_cases.json"
-
-    test_case = ""
-    if test_cases_file.exists():
-        with open(test_cases_file, "r") as f:
-            test_cases = json.load(f).get("test_cases", [])
-            if test_cases:
-                test_case = test_cases[0].get("input", "")
-
-    if not test_case:
-        # 从题目详情获取
-        detail = api.fetch_problem_detail(problem["title_slug"])
-        if detail:
-            test_case = detail.get("sampleTestCase", "") or detail.get("exampleTestcases", "")
-
-    print("正在提交远程测试...")
-    _ensure_english_slug(api, problem)
-    result = api.run_test(problem["title_slug"], lang_slug, code, test_case)
-
-    if not result:
-        print("提交失败")
-        return False
-
-    submission_id = result.get("submission_id") or result.get("submissionId")
-    print(f"提交ID: {submission_id}")
-    print("正在等待结果...")
-
-    final_result = wait_for_result(submission_id, api)
-
-    if final_result:
-        status = final_result.get("status_code", 0)
-        if status == 10:  # Accepted
-            print("\n✓ 测试通过!")
-        else:
-            print(f"\n✗ 测试失败 (状态码: {status})")
-
-        # 显示运行信息
-        total_correct = final_result.get("total_correct", 0)
-        total_testcase = final_result.get("total_testcase", 0)
-        status_runtime = final_result.get("status_runtime", "")
-        status_memory = final_result.get("status_memory", "")
-
-        print(f"正确/总计: {total_correct}/{total_testcase}")
-        if status_runtime:
-            print(f"运行时间: {status_runtime}")
-        if status_memory:
-            print(f"内存使用: {status_memory}")
-
-        # 显示错误信息
-        if status != 10 and final_result.get("error"):
-            print(f"\n错误信息: {final_result['error']}")
-    else:
-        print("等待结果超时")
-        print("[!] leetcode.cn 的「运行测试」(test_mode) 提交后通常不会判题，")
-        print("    建议改用正式提交: python sync_and_test.py submit \"" + args.query + "\" --" + args.language)
+    slug = _ensure_english_slug(api, problem)
+    test_case = _example_input(api, problem)
+    print(f"远程测试: {', '.join(langs)}")
+    return _judge(api, problem, langs,
+                  lambda lang, code: api.run_test(slug, lang, code, test_case),
+                  args.wait, args.delay, args.retry)
 
 
 def cmd_submit(args):
-    """提交命令"""
-    query = args.query
-    lang = args.language
-    site = args.site or None
-
-    if not is_configured(site):
-        print("尚未配置 LeetCode 登录信息")
+    """提交命令（计入提交记录）"""
+    api = login_api(args.site or None)
+    if not api:
         return False
-
-    api = LeetCodeAPI(site)
-
-    if not api.is_logged_in():
-        print("登录状态已失效，请重新配置")
-        return False
-
-    # 查找题目
-    from new_solution import find_problem
-    problem = find_problem(query)
-
+    problem = load_problem(args.query)
     if not problem:
-        print(f"未找到题目: {query}")
+        return False
+    langs = resolve_langs(args, problem)
+    if not langs:
         return False
 
-    print(f"题目: #{problem['id']} - {problem['title']}")
-    print()
+    slug = _ensure_english_slug(api, problem)
+    print(f"将提交到 {api.site}: {slug} [{', '.join(langs)}]  (会计入提交记录)")
+    if not args.yes:
+        if input("是否继续? (y/n): ").strip().lower() != "y":
+            print("已取消")
+            return True
 
-    # 获取代码
-    code_file = find_code_file(problem, lang)
-    if not code_file or not code_file.exists():
-        print(f"代码文件不存在: solutions/{lang}/#{problem['id']}")
-        return False
-    lang_slug = lang  # 通用语言名，api 层会做站点映射 (python->python3 等)
+    return _judge(api, problem, langs,
+                  lambda lang, code: api.submit_solution(slug, lang, code),
+                  args.wait, args.delay, args.retry)
 
-    with open(code_file, "r", encoding="utf-8") as f:
-        code = f.read()
 
-    print(f"语言: {lang}")
-    print(f"代码长度: {len(code)} 字符")
-    print()
-    print("警告: 此操作将提交代码到 LeetCode")
-    confirm = input("是否继续? (y/n): ")
+def print_submissions(api, limit: int):
+    from datetime import datetime
 
-    if confirm.lower() != "y":
-        print("已取消")
-        return True
-
-    print("\n正在提交...")
-    _ensure_english_slug(api, problem)
-    result = api.submit_solution(problem["title_slug"], lang_slug, code)
-
-    if not result:
-        print("提交失败")
-        return False
-
-    submission_id = result.get("submission_id") or result.get("submissionId")
-    print(f"提交ID: {submission_id}")
-    print("正在等待结果...")
-
-    final_result = wait_for_result(submission_id, api)
-
-    if final_result:
-        status = final_result.get("status_code", 0)
-        if status == 10:  # Accepted
-            print("\n✓ 恭喜! Accepted!")
-        elif status == 11:  # Wrong Answer
-            print("\n✗ Wrong Answer")
-        elif status == 12:  # Memory Limit Exceeded
-            print("\n✗ Memory Limit Exceeded")
-        elif status == 13:  # Time Limit Exceeded
-            print("\n✗ Time Limit Exceeded")
-        elif status == 14:  # Runtime Error
-            print("\n✗ Runtime Error")
-        else:
-            print(f"\n? 未知状态 (状态码: {status})")
-
-        # 显示运行信息
-        total_correct = final_result.get("total_correct", 0)
-        total_testcase = final_result.get("total_testcase", 0)
-        status_runtime = final_result.get("status_runtime", "")
-        status_memory = final_result.get("status_memory", "")
-
-        print(f"正确/总计: {total_correct}/{total_testcase}")
-        if status_runtime:
-            print(f"运行时间: {status_runtime}")
-        if status_memory:
-            print(f"内存使用: {status_memory}")
-
-        # 显示错误信息
-        if status != 10 and final_result.get("error"):
-            print(f"\n错误信息: {final_result['error']}")
-    else:
-        print("等待结果超时，请稍后到 LeetCode 网站查看结果")
+    print(f"最近 {limit} 条提交记录")
+    print("-" * 72)
+    for sub in api.fetch_user_submissions(limit=limit):
+        when = datetime.fromtimestamp(int(sub.get("timestamp") or 0)).strftime("%Y-%m-%d %H:%M")
+        print(f"{when}  {sub.get('status', '?'):<22} {sub.get('lang', ''):<12} {sub.get('title', '')}")
 
 
 def cmd_submissions(args):
     """查看提交历史命令"""
-    site = args.site or None
-    limit = args.limit
-
-    if not is_configured(site):
-        print("尚未配置 LeetCode 登录信息")
+    api = login_api(args.site or None)
+    if not api:
         return False
-
-    api = LeetCodeAPI(site)
-
-    if not api.is_logged_in():
-        print("登录状态已失效，请重新配置")
-        return False
-
-    submissions = api.fetch_user_submissions(limit=limit)
-
-    print("=" * 80)
-    print("最近提交记录")
-    print("=" * 80)
-    print(f"{'状态':<10} {'题目':<30} {'语言':<12} {'时间'}")
-    print("-" * 80)
-
-    for sub in submissions:
-        status = sub.get("status", "")
-        title = sub.get("title", "")[:28]
-        lang = sub.get("lang", "")
-        timestamp = sub.get("timestamp", 0)
-
-        # 格式化时间
-        from datetime import datetime
-        dt = datetime.fromtimestamp(timestamp)
-        time_str = dt.strftime("%Y-%m-%d %H:%M")
-
-        # 状态图标
-        if status == "AC":
-            status_icon = "✓"
-        elif status == "WA":
-            status_icon = "✗"
-        elif status == "TLE":
-            status_icon = "⏱"
-        elif status == "MLE":
-            status_icon = "💾"
-        else:
-            status_icon = "?"
-
-        print(f"{status_icon} {status:<8} {title:<30} {lang:<12} {time_str}")
+    print_submissions(api, args.limit)
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="LeetCode 同步和测试工具",
+        description="LeetCode 登录 / 测试 / 提交工具",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-示例:
-    # 浏览器登录 (默认, 弹出浏览器，扫码/短信/账密均可)
-    python sync_and_test.py login
-
-    # 手动粘贴 cookie 登录
-    python sync_and_test.py login --method cookie
-
-    # 指定 leetcode.com 站点登录
-    python sync_and_test.py login --site leetcode.com
-
-    # 查看状态
-    python sync_and_test.py status
-
-    # 同步数据
-    python sync_and_test.py sync
-
-    # 本地测试
-    python sync_and_test.py test "两数之和" --python
-
-    # 远程测试
-    python sync_and_test.py remote-test "两数之和" --python
-
-    # 提交代码
-    python sync_and_test.py submit "两数之和" --python
-
-    # 查看提交历史
-    python sync_and_test.py submissions
+示例 (题目可用 编号 / 中文名 / slug；不写语言 = 该题已有代码的全部语言):
+    python scripts/sync_and_test.py login [--method cookie]
+    python scripts/sync_and_test.py status [-s 20]
+    python scripts/sync_and_test.py test 150
+    python scripts/sync_and_test.py remote-test 150 --python --go
+    python scripts/sync_and_test.py submit 150 [--yes]
+    python scripts/sync_and_test.py --site leetcode.com submit 150 --rust
         """
     )
-
     parser.add_argument("--site", choices=["leetcode.com", "leetcode.cn"],
-                        help="指定 LeetCode 站点")
-
+                        help="指定 LeetCode 站点 (写在子命令之前)")
     subparsers = parser.add_subparsers(dest="command", help="可用命令")
 
-    # login 命令
     login_parser = subparsers.add_parser("login", help="登录 LeetCode")
     login_parser.add_argument("--site", choices=["leetcode.com", "leetcode.cn"],
                               help="指定站点 (默认 leetcode.cn)")
-    login_parser.add_argument("--method", choices=["browser", "cookie"],
-                              default="browser",
+    login_parser.add_argument("--method", choices=["browser", "cookie"], default="browser",
                               help="登录方式: browser=浏览器自动化(默认) / cookie=手动粘贴")
 
-    # status 命令
     status_parser = subparsers.add_parser("status", help="查看登录状态")
+    status_parser.add_argument("-s", "--submissions", type=int, nargs="?", const=20, metavar="N",
+                               help="同时列出最近 N 条提交记录 (默认 20)")
 
-    # sync 命令
-    sync_parser = subparsers.add_parser("sync", help="同步题目和提交状态")
+    sync_parser = subparsers.add_parser("sync", help="同步题目和提交状态到 problems.json / submissions.json")
     sync_parser.add_argument("--force", action="store_true", help="强制重新同步")
 
-    # test 命令
-    test_parser = subparsers.add_parser("test", help="本地测试代码")
+    test_parser = subparsers.add_parser("test", help="本地烟雾测试")
     test_parser.add_argument("query", help="题目查询 (编号/名称/slug)")
     add_lang_args(test_parser)
 
-    # remote-test 命令
-    remote_parser = subparsers.add_parser("remote-test", help="远程测试代码")
-    remote_parser.add_argument("query", help="题目查询 (编号/名称/slug)")
-    add_lang_args(remote_parser)
+    for name, help_text in (("remote-test", "远程测试 (不计入提交记录)"),
+                            ("submit", "提交代码 (计入提交记录)")):
+        p = subparsers.add_parser(name, help=help_text)
+        p.add_argument("query", help="题目查询 (编号/名称/slug)")
+        add_lang_args(p)
+        p.add_argument("--wait", type=int, default=60, help="每种语言等待判题的最大秒数")
+        p.add_argument("--delay", type=int, default=8, help="相邻两次请求的间隔秒数 (防限流)")
+        p.add_argument("--retry", type=int, default=3, help="请求失败/限流时的重试次数")
+        if name == "submit":
+            p.add_argument("--yes", "-y", action="store_true", help="跳过确认")
 
-    # submit 命令
-    submit_parser = subparsers.add_parser("submit", help="提交代码到 LeetCode")
-    submit_parser.add_argument("query", help="题目查询 (编号/名称/slug)")
-    add_lang_args(submit_parser)
-
-    # submissions 命令
     submissions_parser = subparsers.add_parser("submissions", help="查看提交历史")
     submissions_parser.add_argument("--limit", type=int, default=20, help="显示数量")
 
     args = parser.parse_args()
-
     if not args.command:
         parser.print_help()
-        return
+        return 0
 
-    # 根据命令执行
     commands = {
         "login": cmd_login,
         "status": cmd_status,
@@ -625,11 +505,9 @@ def main():
         "submit": cmd_submit,
         "submissions": cmd_submissions,
     }
-
-    func = commands.get(args.command)
-    if func:
-        func(args)
+    # 各 cmd_* 失败时返回 False，转成非零退出码方便脚本/Claude 判断
+    return 1 if commands[args.command](args) is False else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

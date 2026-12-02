@@ -185,26 +185,32 @@ class LeetCodeAPI:
             return None
 
     def fetch_user_submissions(self, limit: int = 20) -> List[Dict]:
-        """获取用户最近的提交记录"""
-        query = """
-        query recentSubmissionList($username: String!, $limit: Int!) {
-            recentSubmissionList(username: $username, limit: $limit) {
-                id
-                title
-                titleSlug
-                status
-                lang
-                timestamp
-            }
-        }
+        """获取当前用户最近的提交记录，统一成 {id, title, status, lang, timestamp}。
+
+        两个站点接口不同：leetcode.cn 没有 recentSubmissionList，
+        要用 submissionList（不带 questionSlug 即全部题目）。
         """
-        user_info = self.get_user_info()
-        username = user_info.get("username", "") if user_info else ""
-
-        if not username:
-            return []
-
-        variables = {"username": username, "limit": limit}
+        if self.site == "leetcode.cn":
+            query = """
+            query submissions($offset: Int!, $limit: Int!) {
+                submissionList(offset: $offset, limit: $limit) {
+                    submissions { id title statusDisplay lang timestamp }
+                }
+            }
+            """
+            variables = {"offset": 0, "limit": limit}
+        else:
+            query = """
+            query recentSubmissionList($username: String!, $limit: Int!) {
+                recentSubmissionList(username: $username, limit: $limit) {
+                    id title statusDisplay lang timestamp
+                }
+            }
+            """
+            username = (self.get_user_info() or {}).get("username", "")
+            if not username:
+                return []
+            variables = {"username": username, "limit": limit}
 
         try:
             response = self.session_obj.post(
@@ -212,9 +218,22 @@ class LeetCodeAPI:
                 json={"query": query, "variables": variables},
                 headers=self._get_headers(f"{self.base_url}/")
             )
-            if response.status_code == 200:
-                return response.json().get("data", {}).get("recentSubmissionList", [])
-            return []
+            if response.status_code != 200:
+                print(f"获取提交记录失败: HTTP {response.status_code}")
+                return []
+            data = response.json().get("data") or {}
+            if self.site == "leetcode.cn":
+                items = (data.get("submissionList") or {}).get("submissions") or []
+            else:
+                items = data.get("recentSubmissionList") or []
+            return [{
+                "id": it.get("id"),
+                "title": it.get("title", ""),
+                # 没有判题结果的记录 statusDisplay 为 null
+                "status": it.get("statusDisplay") or "未判题",
+                "lang": it.get("lang", ""),
+                "timestamp": it.get("timestamp"),
+            } for it in items]
         except Exception as e:
             print(f"获取提交记录出错: {e}")
             return []
@@ -440,8 +459,14 @@ class LeetCodeAPI:
             return {
                 "state": "SUCCESS",
                 "status_code": status_code,
+                "status_msg": data.get("status_msg"),
                 "total_correct": data.get("total_correct"),
-                "total_testcase": data.get("total_testcase"),
+                # 正式提交返回 total_testcase，运行代码返回 total_testcases
+                "total_testcase": data.get("total_testcase") or data.get("total_testcases"),
+                # 以下三项只有「运行代码」才有：答案是否与标准程序一致
+                "correct_answer": data.get("correct_answer"),
+                "code_answer": data.get("code_answer"),
+                "expected_code_answer": data.get("expected_code_answer"),
                 "status_runtime": data.get("status_runtime"),
                 "status_memory": data.get("status_memory"),
                 "error": (data.get("compile_error") or data.get("full_compile_error")
@@ -452,38 +477,33 @@ class LeetCodeAPI:
         return {"state": state or "PENDING", "status_code": None}
 
     def run_test(self, title_slug: str, lang: str, code: str, test_case: str) -> Optional[Dict]:
-        """运行测试（不计入提交记录）"""
-        submit_url = self.config.get("submit_url", "").format(slug=title_slug)
-        if not submit_url:
-            submit_url = f"{self.base_url}/problems/{title_slug}/submit/"
+        """运行示例用例（不计入提交记录）。
 
+        走官方「运行代码」接口 interpret_solution，返回 interpret_id，
+        之后同样用 check_submission(interpret_id) 轮询结果。
+        注意不能用 submit 接口加 test_mode=True：leetcode.cn 会把它当成一次
+        正式提交记入历史，而且永远不出判题结果。
+        """
         question_id = self._get_question_id(title_slug)
         if not question_id:
             print(f"[!] 无法获取 questionId，无法测试。请确认题目 slug: {title_slug}")
             return None
 
-        lang_slug = self._map_lang(lang)
-        data = self._build_submission_payload(
-            question_id=question_id,
-            lang_slug=lang_slug,
-            code=code,
-            test_case=test_case or "",
-            test_mode=True,
-        )
+        data = {"question_id": question_id, "lang": self._map_lang(lang), "typed_code": code,
+                "data_input": test_case or "", "judge_type": "small"}
 
         try:
             response = self.session_obj.post(
-                submit_url,
+                f"{self.base_url}/problems/{title_slug}/interpret_solution/",
                 json=data,
                 headers=self._get_headers(f"{self.base_url}/problems/{title_slug}/")
             )
             if response.status_code == 200:
-                return response.json()
+                result = response.json()
+                result["submission_id"] = result.get("interpret_id")
+                return result if result["submission_id"] else None
             print(f"[!] 远程测试失败: HTTP {response.status_code}")
-            try:
-                print(f"    响应: {response.text[:300]}")
-            except Exception:
-                pass
+            print(f"    响应: {response.text[:300]}")
             return None
         except Exception as e:
             print(f"[!] 远程测试出错: {e}")
