@@ -34,9 +34,56 @@ from api import LeetCodeAPI, wait_for_result
 ROOT_DIR = Path(__file__).parent.parent
 
 
-# 语言 -> 扩展名
-_LANG_EXT = {"python": "py", "typescript": "ts", "go": "go", "rust": "rs", "java": "java"}
+# 语言 -> 扩展名；bash 只用于 192-195 这类只开放 Shell 的题
+_LANG_EXT = {"python": "py", "typescript": "ts", "go": "go", "rust": "rs", "java": "java", "bash": "sh"}
 LANGS = list(_LANG_EXT)
+
+
+def _find_bash():
+    """找一个能跑 .sh 的 bash。Windows 上 System32/WindowsApps 里的 bash.exe 是 WSL 入口，
+    未装发行版时跑不起来，所以优先用 Git 自带的 bash。"""
+    import shutil
+    bash = shutil.which("bash")
+    if os.name != "nt":
+        return bash
+    if bash and not any(k in bash.lower() for k in ("system32", "windowsapps")):
+        return bash
+
+    # 显式指定优先：LC_BASH，或 Claude Code 记录的 Git Bash 路径
+    for var in ("LC_BASH", "CLAUDE_CODE_GIT_BASH_PATH"):
+        if os.environ.get(var) and Path(os.environ[var]).exists():
+            return os.environ[var]
+
+    # 推断 Git 安装目录：注册表 → PATH 里每个 git.exe → 常见安装位置
+    roots = []
+    try:
+        import winreg
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(hive, r"SOFTWARE\GitForWindows") as key:
+                    roots.append(Path(winreg.QueryValueEx(key, "InstallPath")[0]))
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if d and Path(d, "git.exe").exists():
+            root = Path(d).resolve().parent
+            roots.append(root.parent if root.name.lower() in ("mingw64", "mingw32") else root)
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"),
+                 os.environ.get("LOCALAPPDATA") and str(Path(os.environ["LOCALAPPDATA"], "Programs"))):
+        if base:
+            roots.append(Path(base, "Git"))
+    for root in roots:
+        for cand in (root / "usr" / "bin" / "bash.exe", root / "bin" / "bash.exe"):
+            if cand.exists():
+                return str(cand)
+    return None
+
+
+def _decode_shell_input(text: str) -> str:
+    """Shell 题的 test_cases.json 把文件内容存成单行，换行写成了字面量 \\n，这里还原成真换行。"""
+    return text.replace("\\n", "\n")
 
 
 def find_code_file(problem: Dict, lang: str):
@@ -57,12 +104,12 @@ def find_code_file(problem: Dict, lang: str):
 
 
 def add_lang_args(parser):
-    """注册语言参数：--python/--typescript/--go/--rust/--java（可叠加），或 --language X。
+    """注册语言参数：--python/--typescript/--go/--rust/--java/--bash（可叠加），或 --language X。
 
     一个都不写 = 该题已有代码文件的全部语言。
     """
     parser.add_argument("--language", dest="languages", action="append", choices=LANGS,
-                        help="编程语言，可重复；简写 --python/--typescript/--go/--rust/--java。"
+                        help="编程语言，可重复；简写 --python/--typescript/--go/--rust/--java/--bash。"
                              "不写则为该题已有代码的全部语言")
     for lang in LANGS:
         parser.add_argument(f"--{lang}", dest="languages", action="append_const",
@@ -311,6 +358,14 @@ def cmd_test(args):
                 print(f"  [跳过] {lang}: 没有 tests/typescript/{pid}-*.test.ts 或未安装 bun")
                 continue
             cmd = [runner, "jest", tests[0].name]
+        elif lang == "bash":
+            bash = _find_bash()
+            if not bash:
+                print(f"  [跳过] {lang}: 未找到 bash（Windows 请安装 Git for Windows，或用 LC_BASH 环境变量指定 bash.exe）")
+                continue
+            ok = _run_shell_examples(bash, code_file, problem)
+            all_ok = all_ok and ok
+            continue
         else:
             print(f"  [跳过] {lang}: 没有本地运行器，请用 remote-test")
             continue
@@ -325,6 +380,34 @@ def cmd_test(args):
             print("\n".join("         " + line for line in output.splitlines()[-30:]))
 
     print("\n本地测试只是烟雾测试，正确性请以 remote-test 为准")
+    return all_ok
+
+
+def _run_shell_examples(bash: str, code_file: Path, problem: Dict) -> bool:
+    """Shell 题的本地烟雾测试：在临时目录里把每个示例输入写成 file.txt / words.txt，
+    再用 bash 运行脚本并打印输出，只确认脚本能跑。"""
+    import subprocess
+    import tempfile
+
+    test_cases_file = ROOT_DIR / "problems" / problem["folder_name"] / "test_cases.json"
+    inputs = [""]
+    if test_cases_file.exists():
+        with open(test_cases_file, "r", encoding="utf-8") as f:
+            inputs = [tc.get("input", "") for tc in json.load(f).get("test_cases", [])] or [""]
+
+    all_ok = True
+    for i, text in enumerate(inputs, 1):
+        with tempfile.TemporaryDirectory() as tmp:
+            content = _decode_shell_input(text) + "\n"
+            for name in ("file.txt", "words.txt"):
+                Path(tmp, name).write_text(content, encoding="utf-8", newline="\n")
+            result = subprocess.run([bash, str(code_file.resolve())], cwd=tmp, capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace")
+        ok = result.returncode == 0
+        all_ok = all_ok and ok
+        print(f"  [{'OK' if ok else 'FAIL'}] bash: {code_file.name} 示例 {i}")
+        output = (result.stdout if ok else (result.stderr or result.stdout) or "").rstrip()
+        print("\n".join("         " + line for line in output.splitlines()[-30:]) or "         (无输出)")
     return all_ok
 
 
@@ -394,6 +477,8 @@ def cmd_remote_test(args):
 
     slug = _ensure_english_slug(api, problem)
     test_case = _example_input(api, problem)
+    if "bash" in langs:
+        test_case = _decode_shell_input(test_case)
     print(f"远程测试: {', '.join(langs)}")
     return _judge(api, problem, langs,
                   lambda lang, code: api.run_test(slug, lang, code, test_case),

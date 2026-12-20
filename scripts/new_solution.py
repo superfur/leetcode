@@ -29,7 +29,19 @@ LANGUAGES = {
     "go": {"ext": "go", "folder": "solutions/go", "template": "go"},
     "rust": {"ext": "rs", "folder": "solutions/rust", "template": "rust"},
     "java": {"ext": "java", "folder": "solutions/java", "template": "java"},
+    "bash": {"ext": "sh", "folder": "solutions/bash", "template": "bash"},
 }
+# 不指定语言时默认生成的语言；bash 只给 192-195 这类只开放 Shell 的题用
+DEFAULT_LANGUAGES = ["python", "typescript", "go", "rust", "java"]
+
+
+def is_shell_only(problem: Dict) -> bool:
+    """README 的「示例代码」里只有 Bash 代码片段时，说明这是 Shell 题，其它语言无法判题。"""
+    readme = ROOT_DIR / "problems" / problem["folder_name"] / "README.md"
+    if not readme.exists():
+        return False
+    headings = re.findall(r"^###\s+(\S+)", readme.read_text(encoding="utf-8"), re.MULTILINE)
+    return headings == ["Bash"]
 
 # 当前目录
 ROOT_DIR = Path(__file__).parent.parent
@@ -227,6 +239,9 @@ public class Solution {{
     }}
 }}
 ''',
+        "bash": f'''# {problem["id"]}. {title}
+# TODO: 实现你的解法（脚本在 file.txt / words.txt 所在目录运行）
+''',
     }
 
     return templates.get(lang, "# 未支持的语言")
@@ -284,6 +299,7 @@ def main():
     parser.add_argument("--go", action="store_true", help="生成 Go 解法")
     parser.add_argument("--rust", action="store_true", help="生成 Rust 解法")
     parser.add_argument("--java", action="store_true", help="生成 Java 解法")
+    parser.add_argument("--bash", action="store_true", help="生成 Bash 解法 (Shell 题不写语言时自动选它)")
 
     args = parser.parse_args()
 
@@ -310,10 +326,14 @@ def main():
     print()
 
     # 确定要生成的语言
-    # 不写语言 (或写 --all) = 全部语言
+    # 不写语言 (或写 --all) = 默认 5 种语言；只开放 Bash 的 Shell 题则只生成 bash
     languages = [lang for lang in LANGUAGES if getattr(args, lang, False)]
     if args.all or not languages:
-        languages = list(LANGUAGES.keys())
+        if is_shell_only(problem):
+            print("这是只开放 Bash 的 Shell 题，只生成 bash 解法")
+            languages = ["bash"]
+        else:
+            languages = list(DEFAULT_LANGUAGES)
 
     # 生成解法文件
     print(f"生成解法文件:")

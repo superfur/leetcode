@@ -8,7 +8,7 @@ description: 在本仓库中端到端完成一道 LeetCode 题目——定位题
 仓库结构：
 
 - `problems/<4 位题号>-<中文名>/`：`README.md`（题目描述）+ `test_cases.json`（示例输入）
-- `solutions/<语言>/<4 位题号>.<ext>`：解法，语言为 python/typescript/go/rust/java，例如 `solutions/go/0150.go`
+- `solutions/<语言>/<4 位题号>.<ext>`：解法，语言为 python/typescript/go/rust/java，例如 `solutions/go/0150.go`；只开放 Bash 的 Shell 题（如 192-195）用 `solutions/bash/<4 位题号>.sh`
 - `tests/typescript/<4 位题号>-<slug>.test.ts`：部分题目的 jest 用例
 - `scripts/new_solution.py`：生成模板；`scripts/sync_and_test.py`：`login` / `status` / `test` / `remote-test` / `submit`
 
@@ -16,7 +16,7 @@ description: 在本仓库中端到端完成一道 LeetCode 题目——定位题
 
 ## 标准步骤
 
-1. **解析请求**：提取题目查询词和目标语言。未指定语言时做全部 5 种，不要缩小成只做 Python。
+1. **解析请求**：提取题目查询词和目标语言。未指定语言时做全部 5 种，不要缩小成只做 Python。例外：README「示例代码」里只有 Bash 的 Shell 题只做 bash（`new_solution.py` 会自动识别），本地测试会把示例写成 file.txt/words.txt 后用 bash 运行。
 
 2. **读题**：在 `problems/` 下按 `<4 位题号>-` 前缀找到目录，完整读取 `README.md`（描述、示例、约束）。必须做，不要凭记忆猜题目要求。
 
