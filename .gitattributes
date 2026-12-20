@@ -1,2 +1,2 @@
-# Shell 脚本必须用 LF，CRLF 会让 bash 把  当成命令/文件名的一部分
+# Shell 脚本必须用 LF：CRLF 会让 bash 把行尾的回车符当成命令/文件名的一部分
 *.sh text eol=lf
