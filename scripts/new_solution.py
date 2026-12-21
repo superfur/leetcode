@@ -30,18 +30,33 @@ LANGUAGES = {
     "rust": {"ext": "rs", "folder": "solutions/rust", "template": "rust"},
     "java": {"ext": "java", "folder": "solutions/java", "template": "java"},
     "bash": {"ext": "sh", "folder": "solutions/bash", "template": "bash"},
+    "mysql": {"ext": "sql", "folder": "solutions/mysql", "template": "mysql"},
+    "pandas": {"ext": "py", "folder": "solutions/pandas", "template": "pandas"},
 }
-# 不指定语言时默认生成的语言；bash 只给 192-195 这类只开放 Shell 的题用
+# 不指定语言时默认生成的语言；bash / mysql / pandas 只给 Shell 题和数据库题用
 DEFAULT_LANGUAGES = ["python", "typescript", "go", "rust", "java"]
+# README「示例代码」小节标题 -> 本仓库语言名
+_SNIPPET_HEADINGS = {"Bash": "bash", "MySQL": "mysql", "Pandas": "pandas"}
 
 
-def is_shell_only(problem: Dict) -> bool:
-    """README 的「示例代码」里只有 Bash 代码片段时，说明这是 Shell 题，其它语言无法判题。"""
+def readme_snippets(problem: Dict) -> Dict[str, str]:
+    """读取 README「示例代码」里的各语言代码片段，返回 {小节标题: 代码}。"""
     readme = ROOT_DIR / "problems" / problem["folder_name"] / "README.md"
     if not readme.exists():
-        return False
-    headings = re.findall(r"^###\s+(\S+)", readme.read_text(encoding="utf-8"), re.MULTILINE)
-    return headings == ["Bash"]
+        return {}
+    text = readme.read_text(encoding="utf-8")
+    return {m.group(1).strip(): m.group(2)
+            for m in re.finditer(r"^###\s+(.+?)\s*\n+```[^\n]*\n(.*?)```", text, re.MULTILINE | re.DOTALL)}
+
+
+def special_languages(problem: Dict) -> Optional[List[str]]:
+    """Shell 题 / 数据库题的默认语言：README 里没有 Python3 片段、却有 Bash / MySQL / Pandas 片段时，
+    普通的 5 种语言都无法判题，改为生成这些语言。普通算法题返回 None。"""
+    snippets = readme_snippets(problem)
+    if not snippets or "Python3" in snippets:
+        return None
+    langs = [lang for heading, lang in _SNIPPET_HEADINGS.items() if heading in snippets]
+    return langs or None
 
 # 当前目录
 ROOT_DIR = Path(__file__).parent.parent
@@ -179,6 +194,10 @@ def generate_template(lang: str, problem: Dict) -> str:
     class_name = to_pascal_case(problem["title_slug"])
     title = problem["title"]
     title_slug = problem["title_slug"]
+    # Pandas 直接用 README 里的官方签名，片段自带 import 时不再重复
+    pandas_snippet = readme_snippets(problem).get("Pandas", "").rstrip()
+    if "import pandas" not in pandas_snippet:
+        pandas_snippet = "import pandas as pd\n\n" + pandas_snippet
 
     templates = {
         "python": f'''from typing import List
@@ -242,6 +261,13 @@ public class Solution {{
         "bash": f'''# {problem["id"]}. {title}
 # TODO: 实现你的解法（脚本在 file.txt / words.txt 所在目录运行）
 ''',
+        "mysql": f'''-- {problem["id"]}. {title}
+-- TODO: 实现你的解法
+''',
+        "pandas": f'''{pandas_snippet}
+    # TODO: 实现你的解法
+    pass
+''',
     }
 
     return templates.get(lang, "# 未支持的语言")
@@ -300,6 +326,8 @@ def main():
     parser.add_argument("--rust", action="store_true", help="生成 Rust 解法")
     parser.add_argument("--java", action="store_true", help="生成 Java 解法")
     parser.add_argument("--bash", action="store_true", help="生成 Bash 解法 (Shell 题不写语言时自动选它)")
+    parser.add_argument("--mysql", action="store_true", help="生成 MySQL 解法 (数据库题不写语言时自动选它)")
+    parser.add_argument("--pandas", action="store_true", help="生成 Pandas 解法 (数据库题不写语言时自动选它)")
 
     args = parser.parse_args()
 
@@ -326,12 +354,13 @@ def main():
     print()
 
     # 确定要生成的语言
-    # 不写语言 (或写 --all) = 默认 5 种语言；只开放 Bash 的 Shell 题则只生成 bash
+    # 不写语言 (或写 --all) = 默认 5 种语言；Shell 题 / 数据库题则改为 bash / mysql+pandas
     languages = [lang for lang in LANGUAGES if getattr(args, lang, False)]
     if args.all or not languages:
-        if is_shell_only(problem):
-            print("这是只开放 Bash 的 Shell 题，只生成 bash 解法")
-            languages = ["bash"]
+        special = special_languages(problem)
+        if special:
+            print(f"这道题不开放普通语言，只生成: {', '.join(special)}")
+            languages = special
         else:
             languages = list(DEFAULT_LANGUAGES)
 

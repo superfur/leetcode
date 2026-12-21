@@ -7,4 +7,4 @@ argument-hint: <题号|中文名|slug> [语言...，默认全部 5 种]
 
 $ARGUMENTS
 
-第一个词是题目查询，之后的词是目标语言（python/typescript/go/rust/java/bash）；没写语言就做全部 5 种（只开放 Bash 的 Shell 题则只做 bash）。不要自动 submit，除非这次请求里明确写了"提交"/"submit"。
+第一个词是题目查询，之后的词是目标语言（python/typescript/go/rust/java/bash/mysql/pandas）；没写语言就做全部 5 种（Shell 题只做 bash，数据库题做 mysql + pandas）。不要自动 submit，除非这次请求里明确写了"提交"/"submit"。

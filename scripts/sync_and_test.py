@@ -34,8 +34,9 @@ from api import LeetCodeAPI, wait_for_result
 ROOT_DIR = Path(__file__).parent.parent
 
 
-# 语言 -> 扩展名；bash 只用于 192-195 这类只开放 Shell 的题
-_LANG_EXT = {"python": "py", "typescript": "ts", "go": "go", "rust": "rs", "java": "java", "bash": "sh"}
+# 语言 -> 扩展名；bash 只用于 Shell 题，mysql / pandas 只用于数据库题
+_LANG_EXT = {"python": "py", "typescript": "ts", "go": "go", "rust": "rs", "java": "java",
+             "bash": "sh", "mysql": "sql", "pandas": "py"}
 LANGS = list(_LANG_EXT)
 
 
@@ -104,12 +105,12 @@ def find_code_file(problem: Dict, lang: str):
 
 
 def add_lang_args(parser):
-    """注册语言参数：--python/--typescript/--go/--rust/--java/--bash（可叠加），或 --language X。
+    """注册语言参数：--python/--typescript/--go/--rust/--java/--bash/--mysql/--pandas（可叠加），或 --language X。
 
     一个都不写 = 该题已有代码文件的全部语言。
     """
     parser.add_argument("--language", dest="languages", action="append", choices=LANGS,
-                        help="编程语言，可重复；简写 --python/--typescript/--go/--rust/--java/--bash。"
+                        help="编程语言，可重复；简写 --python/--typescript/--go/--rust/--java/--bash/--mysql/--pandas。"
                              "不写则为该题已有代码的全部语言")
     for lang in LANGS:
         parser.add_argument(f"--{lang}", dest="languages", action="append_const",
@@ -366,6 +367,10 @@ def cmd_test(args):
             ok = _run_shell_examples(bash, code_file, problem)
             all_ok = all_ok and ok
             continue
+        elif lang == "pandas":
+            ok = _run_pandas_examples(code_file, problem)
+            all_ok = all_ok and ok is not False
+            continue
         else:
             print(f"  [跳过] {lang}: 没有本地运行器，请用 remote-test")
             continue
@@ -407,6 +412,67 @@ def _run_shell_examples(bash: str, code_file: Path, problem: Dict) -> bool:
         all_ok = all_ok and ok
         print(f"  [{'OK' if ok else 'FAIL'}] bash: {code_file.name} 示例 {i}")
         output = (result.stdout if ok else (result.stderr or result.stdout) or "").rstrip()
+        print("\n".join("         " + line for line in output.splitlines()[-30:]) or "         (无输出)")
+    return all_ok
+
+
+# 在子进程里跑：按示例 JSON 的 headers/rows 建 DataFrame，按表的顺序传给解法函数，打印结果。
+# 函数返回 None（就地修改型，如 196）时打印修改后的输入表。退出码 3 = 环境不支持，跳过。
+_PANDAS_RUNNER = r'''
+import importlib.util, inspect, json, sys
+try:
+    import pandas as pd
+except ImportError:
+    print("当前 Python 未安装 pandas（pip install pandas）")
+    sys.exit(3)
+data = json.loads(sys.argv[2])
+if not isinstance(data, dict) or "headers" not in data or "rows" not in data:
+    print("示例输入不是 headers/rows 格式，无法在本地构造 DataFrame")
+    sys.exit(3)
+spec = importlib.util.spec_from_file_location("solution", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+funcs = [f for f in vars(mod).values() if inspect.isfunction(f) and f.__module__ == "solution"]
+if not funcs:
+    print("解法文件里没有找到函数")
+    sys.exit(1)
+frames = {t: pd.DataFrame(data["rows"].get(t, []), columns=cols) for t, cols in data["headers"].items()}
+result = funcs[0](*frames.values())
+pd.set_option("display.width", 200)
+if result is None:
+    for t, df in frames.items():
+        print(f"{t}:")
+        print(df.to_string(index=False))
+else:
+    print(result.to_string(index=False) if hasattr(result, "to_string") else result)
+'''
+
+
+def _run_pandas_examples(code_file: Path, problem: Dict) -> Optional[bool]:
+    """Pandas 题的本地烟雾测试：每个示例跑一次解法函数并打印结果；没装 pandas 时跳过（返回 None）。"""
+    import subprocess
+
+    test_cases_file = ROOT_DIR / "problems" / problem["folder_name"] / "test_cases.json"
+    inputs = []
+    if test_cases_file.exists():
+        with open(test_cases_file, "r", encoding="utf-8") as f:
+            inputs = [tc.get("input", "") for tc in json.load(f).get("test_cases", [])]
+    if not inputs:
+        print(f"  [跳过] pandas: 没有示例输入")
+        return None
+
+    all_ok = True
+    for i, text in enumerate(inputs, 1):
+        result = subprocess.run([sys.executable, "-c", _PANDAS_RUNNER, str(code_file), text],
+                                cwd=ROOT_DIR, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace")
+        output = (result.stdout if result.returncode in (0, 3) else (result.stderr or result.stdout) or "").rstrip()
+        if result.returncode == 3:
+            print(f"  [跳过] pandas: {output}")
+            return None
+        ok = result.returncode == 0
+        all_ok = all_ok and ok
+        print(f"  [{'OK' if ok else 'FAIL'}] pandas: {code_file.name} 示例 {i}")
         print("\n".join("         " + line for line in output.splitlines()[-30:]) or "         (无输出)")
     return all_ok
 

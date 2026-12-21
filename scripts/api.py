@@ -48,6 +48,9 @@ class LeetCodeAPI:
             "go": "golang",
             "rust": "rust",
             "java": "java",
+            "bash": "bash",
+            "mysql": "mysql",
+            "pandas": "pythondata",
         },
         "leetcode.com": {
             "python": "python3",
@@ -55,6 +58,9 @@ class LeetCodeAPI:
             "go": "go",
             "rust": "rust",
             "java": "java",
+            "bash": "bash",
+            "mysql": "mysql",
+            "pandas": "pythondata",
         },
     }
 

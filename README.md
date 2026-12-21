@@ -56,7 +56,7 @@ bun install                              # jest（Node 依赖统一用 bun，不
 ### 生成解法模板
 
 ```bash
-python scripts/new_solution.py 1                  # 全部 5 种语言（只开放 Bash 的 Shell 题自动只生成 .sh）
+python scripts/new_solution.py 1                  # 全部 5 种语言（Shell 题自动只生成 .sh，数据库题自动生成 .sql + Pandas）
 python scripts/new_solution.py "两数之和" --python --go
 python scripts/new_solution.py 1 --rust -f        # -f 覆盖已存在的文件
 ```
